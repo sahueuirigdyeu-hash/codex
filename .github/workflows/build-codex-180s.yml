@@ -1,0 +1,114 @@
+
+name: Build Codex Windows 180s
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 360
+
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+
+    steps:
+      - name: Checkout original Codex
+        uses: actions/checkout@v4
+        with:
+          repository: openai/codex
+          ref: 8614caffffe2bdd5699605384ac9a3a909534133
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Enable long paths
+        run: git config --global core.longpaths true
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup default 1.99.1
+          rustc --version
+          cargo --version
+
+      - name: Apply 180-second timeout patch
+        shell: pwsh
+        run: |
+          $file = "codex-rs/codex-api/src/endpoint/session.rs"
+
+          $old = 'transport.stream(req).await'
+
+          $new = @'
+          tokio::time::timeout(
+                                  std::time::Duration::from_secs(180),
+                                  transport.stream(req),
+                              )
+                              .await
+                              .map_err(|_| TransportError::Timeout)?
+          '@
+
+          $text = [System.IO.File]::ReadAllText(
+              (Resolve-Path $file).Path
+          )
+
+          $count = [regex]::Matches(
+              $text,
+              [regex]::Escape($old)
+          ).Count
+
+          if ($count -ne 1) {
+              throw "Expected exactly one patch location"
+          }
+
+          $text = $text.Replace($old, $new)
+
+          [System.IO.File]::WriteAllText(
+              (Resolve-Path $file).Path,
+              $text,
+              [System.Text.UTF8Encoding]::new($false)
+          )
+
+          git diff --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff -- $file
+
+      - name: Test streaming retry
+        working-directory: codex-rs
+        run: |
+          cargo +1.99.1 test --locked -p codex-api --test clients streaming_client_retries_on_transport_error
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Windows executable
+        working-directory: codex-rs
+        run: |
+          cargo +1.99.1 build --locked --release -p codex-cli --bin codex
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify executable
+        shell: pwsh
+        run: |
+          $exe = "codex-rs/target/release/codex.exe"
+          & $exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          New-Item -ItemType Directory -Force dist
+          Copy-Item $exe dist/codex.exe
+
+          $hash = (Get-FileHash dist/codex.exe -Algorithm SHA256).Hash
+          "$hash  codex.exe" | Set-Content dist/SHA256SUMS.txt
+
+      - name: Upload Windows executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: codex-windows-x64-180s
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
