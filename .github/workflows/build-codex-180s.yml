@@ -82,7 +82,7 @@ jobs:
       - name: Test streaming retry
         working-directory: codex-rs
         run: |
-          cargo +1.99.1 test --locked -p codex-api --test clients streaming_client_retries_on_transport_error
+          cargo +1.99.1 test -p codex-api --test clients streaming_client_retries_on_transport_error
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build Windows executable
